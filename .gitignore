@@ -1,0 +1,16 @@
+# binaries
+/devdoctor
+/devdoctor.exe
+/devdoctor.exe~
+/dist/
+
+# saved reports
+/devdoctor-report-*.json
+*.local.json
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+debug.log
