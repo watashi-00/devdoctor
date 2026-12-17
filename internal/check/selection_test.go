@@ -51,6 +51,30 @@ func TestResolveSelection(t *testing.T) {
 	}
 }
 
+func TestSelected(t *testing.T) {
+	cases := []struct {
+		name string
+		id   string
+		only []string
+		skip []string
+		want bool
+	}{
+		{"no selection", CheckGit, nil, nil, true},
+		{"only match", CheckGit, []string{"git"}, nil, true},
+		{"only other", CheckGit, []string{"path"}, nil, false},
+		{"only comma list", CheckSecrets, []string{"secrets,projects"}, nil, true},
+		{"skip match", CheckGit, nil, []string{"git"}, false},
+		{"skip comma list", CheckProjects, nil, []string{"secrets,projects"}, false},
+		{"only with skip removing another", CheckSecrets, []string{"secrets", "projects"}, []string{"projects"}, true},
+		{"blank values are ignored", CheckPath, []string{" , "}, []string{""}, true},
+	}
+	for _, tc := range cases {
+		if got := Selected(tc.id, tc.only, tc.skip); got != tc.want {
+			t.Errorf("%s: Selected(%q, %v, %v) = %v, want %v", tc.name, tc.id, tc.only, tc.skip, got, tc.want)
+		}
+	}
+}
+
 func TestRunSelectionSkipsDisabledChecks(t *testing.T) {
 	// --only projects combined with NoProjects makes every check skip, so the
 	// test stays fast and deterministic.

@@ -104,7 +104,7 @@ Check names are `path`, `toolchains`, `git`, `ssh`, `secrets`, `shell` and `proj
 | `pgup` `pgdn` / `ctrl+u` `ctrl+d` | Move four rows |
 | `home` `g` / `end` `G` | Jump to the overview / last check |
 | `[` / `]` | Scroll the detail pane up / down |
-| `p` | Choose project folder(s) to scan, then restart the audit with those roots |
+| `p` | Choose project folder(s) to scan; after a finished run only `secrets` and `projects` are rescanned and merged into the report |
 | `s` | Save the JSON report once the run has finished |
 | `r` | Run the audit again |
 | `?` | Toggle the help overlay |
@@ -119,7 +119,7 @@ No project folder is scanned until you name one. Press `p` anywhere in the dashb
 - The field is pre-filled with the configured `--roots` (or the current directory when no roots were given). Clear it with `ctrl+u`, edit with the arrow keys / `backspace`, or paste a path.
 - `Tab` completes folder names — a single match is filled in, several matches extend to their longest common prefix.
 - Separate multiple folders with commas; quotes and `~` are supported.
-- `enter` validates that every path is a folder, stores them as roots, re-enables the project scan if `--no-projects` was used, and reruns the audit. Invalid paths stay in the prompt with an inline error.
+- `enter` validates that every path is a folder, stores them as roots and re-enables the project scan if `--no-projects` was used. When a report has already finished, only `secrets` and `projects` (the root-dependent checks still enabled by `--only` / `--skip`) are rescanned and merged into the existing report — unaffected checks keep their results, while score, grade, verdict, cause and evidence are recomputed for the whole merged report. With no finished report yet (or when neither check is selected) the full audit runs instead; if nothing is selected to rescan, the folder is saved with a notice. Invalid paths stay in the prompt with an inline error.
 - `esc` cancels without changing anything.
 
 The overview shows the active project roots, and the Projects detail pane reminds you to press `p` when no folder has been chosen yet.

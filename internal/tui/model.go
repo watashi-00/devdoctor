@@ -52,6 +52,11 @@ type Model struct {
 	report       *check.Report
 	displayScore float64
 
+	// baseReport and rerunIDs are set while a partial rerun (only some checks
+	// recomputed after a project folder change) is in flight.
+	baseReport *check.Report
+	rerunIDs   map[string]bool
+
 	help     bool
 	toast    string
 	toastAt  time.Time
@@ -120,6 +125,8 @@ func (m *Model) startRun() tea.Cmd {
 	m.running = ""
 	m.finished = false
 	m.report = nil
+	m.baseReport = nil
+	m.rerunIDs = nil
 	m.cursor = 0
 	m.detailScroll = 0
 	m.follow = true
@@ -128,13 +135,19 @@ func (m *Model) startRun() tea.Cmd {
 	m.started = time.Now()
 	m.toast = ""
 
+	return m.launchRun(runID, m.opts)
+}
+
+// launchRun starts runner in the background and returns the command that
+// waits for its first event. The caller owns runID, state resets and the
+// cancel function of the previous run.
+func (m *Model) launchRun(runID int, opts check.Options) tea.Cmd {
 	ch := make(chan check.Event, 512)
 	m.events = ch
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 
 	runner := m.run
-	opts := m.opts
 	go func() {
 		runner(ctx, opts, func(ev check.Event) {
 			select {
@@ -146,6 +159,44 @@ func (m *Model) startRun() tea.Cmd {
 	}()
 
 	return waitEvent(ch, runID)
+}
+
+// startPartialRun recomputes only the listed checks and keeps the remaining
+// results from the last finished report. The partial report is merged in
+// handleEvent when the engine emits EventDone.
+func (m *Model) startPartialRun(ids []string, opts check.Options) tea.Cmd {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.baseReport == nil {
+		m.baseReport = m.report
+	}
+	m.runID++
+	runID := m.runID
+
+	m.rerunIDs = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		m.rerunIDs[id] = true
+		// Drop the old result so the check shows as pending/running again.
+		delete(m.results, id)
+	}
+	m.progress = map[string]float64{}
+	m.notes = map[string]string{}
+	m.running = ""
+	m.finished = false
+	m.report = nil
+	m.follow = true
+	m.detailScroll = 0
+	m.toast = ""
+	if m.baseReport != nil && !m.baseReport.StartedAt.IsZero() {
+		m.started = m.baseReport.StartedAt
+		m.elapsed = time.Since(m.started)
+	} else {
+		m.started = time.Now()
+		m.elapsed = 0
+	}
+
+	return m.launchRun(runID, opts)
 }
 
 func (m *Model) restart() tea.Cmd {
@@ -227,7 +278,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) handleEvent(ev check.Event) tea.Cmd {
 	switch ev.Type {
 	case check.EventProgress:
-		if ev.ID != "" {
+		// During a partial rerun, ignore events for checks that keep their
+		// previous results.
+		if ev.ID != "" && (m.rerunIDs == nil || m.rerunIDs[ev.ID]) {
 			m.running = ev.ID
 			m.progress[ev.ID] = ev.Progress
 			if ev.Note != "" {
@@ -239,7 +292,7 @@ func (m *Model) handleEvent(ev check.Event) tea.Cmd {
 			}
 		}
 	case check.EventResult:
-		if ev.Result != nil {
+		if ev.Result != nil && (m.rerunIDs == nil || m.rerunIDs[ev.Result.ID]) {
 			m.results[ev.Result.ID] = *ev.Result
 			m.progress[ev.Result.ID] = 1
 			if m.running == ev.Result.ID {
@@ -248,11 +301,32 @@ func (m *Model) handleEvent(ev check.Event) tea.Cmd {
 		}
 	case check.EventDone:
 		if ev.Report != nil {
-			m.report = ev.Report
+			report := ev.Report
+			focus := ""
+			if m.rerunIDs != nil && m.baseReport != nil {
+				ids := make([]string, 0, len(m.rerunIDs))
+				for _, def := range check.Definitions {
+					if m.rerunIDs[def.ID] {
+						ids = append(ids, def.ID)
+						focus = def.ID
+					}
+				}
+				report = check.MergeReport(m.baseReport, report, ids...)
+				m.baseReport = nil
+				m.rerunIDs = nil
+			}
+			m.report = report
 			m.finished = true
 			m.running = ""
-			m.elapsed = time.Duration(ev.Report.DurationMS) * time.Millisecond
-			m.selectOutcome()
+			m.toast = ""
+			m.elapsed = time.Duration(report.DurationMS) * time.Millisecond
+			if focus != "" {
+				m.cursor = 1 + indexOf(focus)
+				m.detailScroll = 0
+				m.follow = false
+			} else {
+				m.selectOutcome()
+			}
 		}
 	}
 	return waitEvent(m.events, m.runID)
@@ -440,7 +514,8 @@ func (m *Model) insertPathRunes(runes []rune) {
 }
 
 // applyPathPrompt validates the typed folder(s) and, on success, stores them
-// as the project roots and starts a fresh audit.
+// as the project roots. When a finished report exists only the root-dependent
+// checks are rerun and merged into it; otherwise the whole audit restarts.
 func (m *Model) applyPathPrompt() (tea.Model, tea.Cmd) {
 	roots, err := parsePathInput(string(m.pathInput))
 	if err != nil {
@@ -451,9 +526,52 @@ func (m *Model) applyPathPrompt() (tea.Model, tea.Cmd) {
 	m.closePathPrompt()
 	m.opts.Roots = roots
 	m.opts.NoProjects = false
+
+	base := m.baseReport
+	if base == nil && m.finished && m.report != nil {
+		base = m.report
+	}
+	if base != nil {
+		ids := m.affectedChecks()
+		if len(ids) == 0 {
+			m.setToast("Project folder saved — nothing to rescan with the current check selection")
+			return m, nil
+		}
+		partial := m.opts
+		partial.Only = ids
+		partial.Skip = nil
+		partial.NoProjects = false
+		cmd := m.startPartialRun(ids, partial)
+		m.setToast("Rescanning " + rescanLabel(ids) + " in " + friendlyRoots(roots) + " …")
+		return m, cmd
+	}
+
 	cmd := m.restart()
 	m.setToast("Scanning " + friendlyRoots(roots) + " …")
 	return m, cmd
+}
+
+// affectedChecks returns the root-dependent checks that remain enabled by the
+// current --only/--skip selection, in execution order.
+func (m *Model) affectedChecks() []string {
+	var ids []string
+	for _, id := range []string{check.CheckSecrets, check.CheckProjects} {
+		if check.Selected(id, m.opts.Only, m.opts.Skip) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func rescanLabel(ids []string) string {
+	switch len(ids) {
+	case 2:
+		return "secrets and projects"
+	case 1:
+		return ids[0]
+	default:
+		return "checks"
+	}
 }
 
 // parsePathInput splits the prompt text on commas, expands ~ and returns the

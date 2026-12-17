@@ -85,6 +85,17 @@ func ResolveSelection(only, skip []string) ([]string, []string, error) {
 	return canonicalOnly, canonicalSkip, nil
 }
 
+// Selected reports whether a check identifier runs under the given --only and
+// --skip values. Values may be comma-separated, matching the CLI semantics: an
+// empty --only selects every check, and --skip always removes a check.
+func Selected(id string, only, skip []string) bool {
+	onlySet, skipSet := selectionSet(only), selectionSet(skip)
+	if len(onlySet) > 0 && !onlySet[id] {
+		return false
+	}
+	return !skipSet[id]
+}
+
 // skipReasonFor returns why a check is not run for this selection, or "" when
 // the check should run. Disabled-by-selection is different from a check that
 // decides on its own to skip (for example when git is not installed).
