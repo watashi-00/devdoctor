@@ -177,6 +177,8 @@ go vet ./...
 gofmt -l .               # should print nothing
 ```
 
+`internal/tui/*_test.go` includes both hand-driven model tests and end-to-end tests that run the real Bubble Tea event loop through `teatest` (keyboard input, window resizing, and cancellation of a running audit).
+
 Or with the bundled `Makefile` (GNU make):
 
 ```sh
